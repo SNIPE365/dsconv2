@@ -377,9 +377,14 @@ static int process_unit(const char *unit_path, const char *primary_path,
             free(diagnostics.data);
             ast.data = diagnostics.data = NULL;
         }
+        fprintf(stderr, "[DSCONV] %s: running Clang (%s pass)...\n", unit_path,
+                pass == 0 ? "initial" : "conditional");
+        fflush(stderr);
         if (!run_clang(unit_path, run, &ast, &diagnostics)) {
             goto cleanup;
         }
+        fprintf(stderr, "[DSCONV] %s: extracting declarations...\n", unit_path);
+        fflush(stderr);
         if (!scan_ast(&ast, &diagnostics, unit_path, primary_path, options,
                       source_files, results, reachable_types)) {
             fprintf(stderr, "Unable to extract declarations from: %s\n", unit_path);

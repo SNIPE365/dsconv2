@@ -1,5 +1,19 @@
 #include "dsconv2_internal.h"
 
+typedef struct {
+    size_t start, end;
+} JsonObjectSpan;
+
+typedef struct {
+    JsonObjectSpan *spans;
+    size_t count, capacity;
+} JsonObjectIndex;
+
+typedef struct {
+    size_t *items;
+    size_t count, capacity;
+} JsonOffsetStack;
+
 static const char *skip_whitespace(const char *text, const char *end)
 {
     while (text < end && isspace((unsigned char)*text)) {
@@ -62,6 +76,77 @@ static const char *json_object_end(const char *object, const char *limit)
     return object != NULL && object < limit && *object == '{'
                ? json_value_end(object, limit)
                : NULL;
+}
+
+static void index_json_objects(const Buffer *json, JsonObjectIndex *index)
+{
+    JsonOffsetStack open = {0};
+    size_t position;
+    int in_string = 0, escaped = 0;
+
+    for (position = 0; position < json->length; ++position) {
+        char character = json->data[position];
+
+        if (in_string) {
+            if (escaped) {
+                escaped = 0;
+            } else if (character == '\\') {
+                escaped = 1;
+            } else if (character == '"') {
+                in_string = 0;
+            }
+        } else if (character == '"') {
+            in_string = 1;
+        } else if (character == '{') {
+            size_t span_index;
+            if (index->count == index->capacity) {
+                index->capacity = index->capacity ? index->capacity * 2 : 256;
+                index->spans = (JsonObjectSpan *)xrealloc(
+                    index->spans, index->capacity * sizeof(*index->spans));
+            }
+            span_index = index->count++;
+            index->spans[span_index].start = position;
+            index->spans[span_index].end = 0;
+            if (open.count == open.capacity) {
+                open.capacity = open.capacity ? open.capacity * 2 : 32;
+                open.items = (size_t *)xrealloc(
+                    open.items, open.capacity * sizeof(*open.items));
+            }
+            open.items[open.count++] = span_index;
+        } else if (character == '}' && open.count > 0) {
+            index->spans[open.items[--open.count]].end = position + 1;
+        }
+    }
+
+    free(open.items);
+}
+
+static const char *indexed_json_object_end(const JsonObjectIndex *index,
+                                           const char *object,
+                                           const char *limit,
+                                           const char *json_start)
+{
+    size_t offset, low = 0, high = index->count;
+
+    if (object == NULL || object < json_start || object >= limit || *object != '{') {
+        return NULL;
+    }
+    offset = (size_t)(object - json_start);
+
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (index->spans[middle].start < offset) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if (low < index->count && index->spans[low].start == offset &&
+        index->spans[low].end > offset &&
+        json_start + index->spans[low].end <= limit) {
+        return json_start + index->spans[low].end;
+    }
+    return json_object_end(object, limit);
 }
 
 /* Value of a member of this object itself (not of nested objects). */
@@ -284,7 +369,9 @@ static int aggregate_kind(const char *kind, const char *node, const char *end,
 
 /* A typedef wrapping an inline struct/union/enum definition. */
 static int find_complete_aggregate_kind(const char *object, const char *end,
-                                        char *result_kind)
+                                        char *result_kind,
+                                        const JsonObjectIndex *object_index,
+                                        const char *json_start)
 {
     const char *search = object;
 
@@ -305,7 +392,8 @@ static int find_complete_aggregate_kind(const char *object, const char *end,
         for (node = marker; node > object && *node != '{';) {
             --node;
         }
-        if ((node_end = json_object_end(node, end)) == NULL) {
+        if ((node_end = indexed_json_object_end(object_index, node, end,
+                                                json_start)) == NULL) {
             return 0;
         }
         if (aggregate_kind(which ? "EnumDecl" : "RecordDecl", node, node_end,
@@ -317,12 +405,14 @@ static int find_complete_aggregate_kind(const char *object, const char *end,
 }
 
 static int get_source_range(const char *object, const char *end, size_t *start,
-                            size_t *finish)
+                            size_t *finish, const JsonObjectIndex *object_index,
+                            const char *json_start)
 {
     const char *inner = find_property(object, end, "inner");
     const char *header_end = inner != NULL ? inner : end;
     const char *range = find_property(object, header_end, "range");
-    const char *range_end = json_object_end(range, header_end);
+    const char *range_end =
+        indexed_json_object_end(object_index, range, header_end, json_start);
     const char *begin, *last, *begin_end, *last_end;
     size_t end_offset, token_length;
 
@@ -331,8 +421,10 @@ static int get_source_range(const char *object, const char *end, size_t *start,
     }
     begin = find_property(range, range_end, "begin");
     last = find_property(range, range_end, "end");
-    begin_end = json_object_end(begin, range_end);
-    last_end = json_object_end(last, range_end);
+    begin_end =
+        indexed_json_object_end(object_index, begin, range_end, json_start);
+    last_end =
+        indexed_json_object_end(object_index, last, range_end, json_start);
     if (!json_number(begin, begin_end, "offset", start) ||
         !json_number(last, last_end, "offset", &end_offset) ||
         !json_number(last, last_end, "tokLen", &token_length) ||
@@ -449,11 +541,16 @@ static void collect_type_identifiers(const char *type, StringList *names)
     }
 }
 
-static char *read_node_type(const char *object, const char *object_end)
+static char *read_node_type(const char *object, const char *object_end,
+                            const JsonObjectIndex *object_index,
+                            const char *json_start)
 {
     const char *inner = find_direct_property(object, object_end, "inner");
     const char *type = find_direct_property(object, inner != NULL ? inner : object_end, "type");
-    const char *type_end = type != NULL ? json_object_end(type, object_end) : NULL;
+    const char *type_end = type != NULL
+                               ? indexed_json_object_end(object_index, type,
+                                                         object_end, json_start)
+                               : NULL;
 
     return type_end != NULL ? json_member_string(type, type_end, "qualType") : NULL;
 }
@@ -463,7 +560,9 @@ static char *read_node_type(const char *object, const char *object_end)
 static int node_is_data_structure(const char *kind, const char *object,
                                   const char *object_end, const Buffer *source,
                                   size_t start, size_t finish, const char *name,
-                                  char *result_kind, char **type_out)
+                                  char *result_kind, char **type_out,
+                                  const JsonObjectIndex *object_index,
+                                  const char *json_start)
 {
     const char *inner;
     char *type;
@@ -476,14 +575,15 @@ static int node_is_data_structure(const char *kind, const char *object,
         strcmp(kind, "TypedefDecl") != 0) {
         return 0;
     }
-    if ((type = read_node_type(object, object_end)) == NULL) {
+    if ((type = read_node_type(object, object_end, object_index, json_start)) == NULL) {
         return 0;
     }
     is_array = strchr(type, '[') != NULL;
     has_pointer = strchr(type, '*') != NULL;
     if (!is_array) {
         if (strcmp(kind, "TypedefDecl") == 0 &&
-            find_complete_aggregate_kind(object, object_end, result_kind)) {
+            find_complete_aggregate_kind(object, object_end, result_kind,
+                                         object_index, json_start)) {
             *type_out = type;
             return 1;
         }
@@ -508,12 +608,14 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
 {
     static const char marker[] = "\"kind\": \"";
     const char *search = ast->data, *limit = ast->data + ast->length, *kind_value;
+    JsonObjectIndex object_index = {0};
     char current_file[MAX_PATH];
 
     if (strlen(unit_path) >= sizeof(current_file)) {
         return 0;
     }
     strcpy(current_file, unit_path);
+    index_json_objects(ast, &object_index);
 
     while (search < limit && (kind_value = strstr(search, marker)) != NULL &&
            kind_value < limit) {
@@ -530,7 +632,8 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
         while (object > ast->data && *object != '{') {
             --object;
         }
-        if ((object_end = json_object_end(object, limit)) == NULL) {
+        if ((object_end = indexed_json_object_end(&object_index, object, limit,
+                                                  ast->data)) == NULL) {
             continue;
         }
         header_end = find_direct_property(object, object_end, "inner");
@@ -541,7 +644,8 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
             continue;
         }
         location = find_direct_property(object, header_end, "loc");
-        location_end = json_object_end(location, object_end);
+        location_end = indexed_json_object_end(&object_index, location, object_end,
+                                               ast->data);
         if (location_end != NULL) {
             explicit_file = json_member_string(location, location_end, "file");
         }
@@ -555,15 +659,27 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
         }
         free(explicit_file);
 
+        /* Large scalar initializers can contain hundreds of thousands of literals. */
+        if (strcmp(kind, "InitListExpr") == 0 &&
+            !found_before(object, object_end, "\"file\":") &&
+            !found_before(object, object_end, "\"kind\": \"RecordDecl\"") &&
+            !found_before(object, object_end, "\"kind\": \"EnumDecl\"")) {
+            search = object_end;
+            free(kind);
+            continue;
+        }
+
         if (should_scan_file(options, current_file) &&
-            get_source_range(object, object_end, &start, &finish) &&
+            get_source_range(object, object_end, &start, &finish, &object_index,
+                             ast->data) &&
             (source_file = source_files_get(source_files, current_file)) != NULL &&
             start < source_file->contents.length &&
             finish <= source_file->contents.length) {
             name = json_member_string(object, header_end, "name");
             candidate = node_is_data_structure(kind, object, object_end,
                                                &source_file->contents, start, finish,
-                                               name, result_kind, &type);
+                                               name, result_kind, &type,
+                                               &object_index, ast->data);
             is_field = strcmp(kind, "FieldDecl") == 0;
             if (candidate || is_field) {
                 parent = find_parent_result(results, current_file, start, finish);
@@ -584,7 +700,9 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
                            strcmp(kind, "TypedefDecl") == 0, 0);
             } else {
                 free(type);
-                type = is_field ? read_node_type(object, object_end) : NULL;
+                type = is_field ? read_node_type(object, object_end, &object_index,
+                                                 ast->data)
+                                : NULL;
             }
             /* Remember which types the primary file's declarations reach. */
             if (type != NULL && _stricmp(current_file, primary_path) == 0) {
@@ -600,6 +718,7 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
         }
         free(kind);
     }
+    free(object_index.spans);
     return 1;
 }
 
