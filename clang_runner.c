@@ -38,18 +38,19 @@ static char *add_argument(char *command, const char *prefix, const char *argumen
     return command;
 }
 
-int run_clang(const char *input_path, const Options *options, Buffer *ast,
-              Buffer *diagnostics)
+int run_clang(const char *input_path, const Options *options,
+              const Buffer *stdin_source, Buffer *ast, Buffer *diagnostics)
 {
     char clang_path[MAX_PATH], temp_path[2][MAX_PATH] = {{0}, {0}};
     HANDLE output[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+    HANDLE stdin_pipe[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
     SECURITY_ATTRIBUTES security = {sizeof(security), NULL, TRUE};
     DWORD length = SearchPathA(NULL, "clang.exe", NULL, MAX_PATH, clang_path, NULL);
     STARTUPINFOA startup;
     PROCESS_INFORMATION process;
     char *command = NULL;
     size_t index;
-    int waited, success = 0;
+    int waited, success = 0, input_written = 1;
 
     if (length == 0 || length >= MAX_PATH) {
         const char *program_files = getenv("ProgramW6432");
@@ -84,7 +85,7 @@ int run_clang(const char *input_path, const Options *options, Buffer *ast,
     for (index = 0; index < options->defines.count; ++index) {
         command = add_argument(command, " -D ", options->defines.items[index]);
     }
-    command = add_argument(command, " ", input_path);
+    command = add_argument(command, " ", stdin_source != NULL ? "-" : input_path);
 
     for (index = 0; index < 2; ++index) {
         output[index] = CreateFileA(temp_path[index], GENERIC_WRITE, FILE_SHARE_READ,
@@ -95,12 +96,20 @@ int run_clang(const char *input_path, const Options *options, Buffer *ast,
         fprintf(stderr, "Unable to open temporary files for Clang output.\n");
         goto cleanup;
     }
+    if (stdin_source != NULL &&
+        (!CreatePipe(&stdin_pipe[0], &stdin_pipe[1], &security, 0) ||
+         !SetHandleInformation(stdin_pipe[1], HANDLE_FLAG_INHERIT, 0))) {
+        fprintf(stderr, "Unable to create a pipe for Clang input (Windows error %lu).\n",
+                (unsigned long)GetLastError());
+        goto cleanup;
+    }
 
     memset(&startup, 0, sizeof(startup));
     memset(&process, 0, sizeof(process));
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdInput = stdin_source != NULL ? stdin_pipe[0]
+                                             : GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = output[0];
     startup.hStdError = output[1];
     if (!CreateProcessA(clang_path, command, NULL, NULL, TRUE, CREATE_NO_WINDOW,
@@ -113,6 +122,29 @@ int run_clang(const char *input_path, const Options *options, Buffer *ast,
         CloseHandle(output[index]);
         output[index] = INVALID_HANDLE_VALUE;
     }
+    if (stdin_pipe[0] != INVALID_HANDLE_VALUE) {
+        CloseHandle(stdin_pipe[0]);
+        stdin_pipe[0] = INVALID_HANDLE_VALUE;
+    }
+    if (stdin_pipe[1] != INVALID_HANDLE_VALUE) {
+        size_t offset = 0;
+        while (offset < stdin_source->length) {
+            size_t remaining = stdin_source->length - offset;
+            DWORD amount = remaining > 0x40000000u ? 0x40000000u : (DWORD)remaining;
+            DWORD written = 0;
+            if (!WriteFile(stdin_pipe[1], stdin_source->data + offset, amount,
+                           &written, NULL) ||
+                written == 0) {
+                fprintf(stderr, "Unable to send source text to Clang (Windows error %lu).\n",
+                        (unsigned long)GetLastError());
+                input_written = 0;
+                break;
+            }
+            offset += written;
+        }
+        CloseHandle(stdin_pipe[1]);
+        stdin_pipe[1] = INVALID_HANDLE_VALUE;
+    }
     waited = WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0;
     if (!waited) {
         fprintf(stderr, "Unable to wait for Clang to finish (Windows error %lu).\n",
@@ -121,7 +153,7 @@ int run_clang(const char *input_path, const Options *options, Buffer *ast,
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
 
-    if (!waited || !read_file(temp_path[0], ast) ||
+    if (!waited || !input_written || !read_file(temp_path[0], ast) ||
         !read_file(temp_path[1], diagnostics)) {
         goto cleanup;
     }
@@ -136,6 +168,9 @@ cleanup:
     for (index = 0; index < 2; ++index) {
         if (output[index] != INVALID_HANDLE_VALUE) {
             CloseHandle(output[index]);
+        }
+        if (stdin_pipe[index] != INVALID_HANDLE_VALUE) {
+            CloseHandle(stdin_pipe[index]);
         }
         if (temp_path[index][0] != '\0') {
             DeleteFileA(temp_path[index]);

@@ -27,7 +27,9 @@ typedef struct {
 typedef struct {
     StringList sources, include_dirs, defines, scan_headers, skip_headers,
         skip_sources, include_tags, exclude_tags;
+    Buffer stdin_source;
     int all_sources, all_includes, scan_nested, scan_conditionals, scan_comments;
+    int verbose, stdin_mode, interactive_mode;
 } Options;
 
 typedef struct {
@@ -77,6 +79,12 @@ int is_identifier_part(char character);
 int word_is(const char *word, size_t length, const char *expected);
 const char *find_line_end(const char *line, const char *end);
 
+int parse_options(int argc, char **argv, Options *options);
+void add_stdin_source(SourceFiles *source_files, Options *options);
+int process_unit(const char *unit_path, const char *primary_path,
+                 const Options *options, SourceFiles *source_files,
+                 Results *results, StringList *reachable_types);
+
 SourceFile *source_files_get(SourceFiles *files, const char *path);
 void source_line_column(const Buffer *source, size_t offset, size_t *line,
                         size_t *column);
@@ -89,8 +97,8 @@ Result *find_parent_result(Results *results, const char *file, size_t start,
 int has_array_declarator(const Buffer *source, size_t start, size_t finish,
                          const char *name);
 
-int run_clang(const char *input_path, const Options *options, Buffer *ast,
-              Buffer *diagnostics);
+int run_clang(const char *input_path, const Options *options,
+              const Buffer *stdin_source, Buffer *ast, Buffer *diagnostics);
 int scan_ast(const Buffer *ast, const Buffer *diagnostics,
              const char *unit_path, const char *primary_path,
              const Options *options, SourceFiles *source_files,

@@ -230,111 +230,6 @@ static int found_before(const char *from, const char *end, const char *needle)
     return hit != NULL && hit < end;
 }
 
-SourceFile *source_files_get(SourceFiles *files, const char *path)
-{
-    char resolved[MAX_PATH];
-    SourceFile *file;
-    Buffer contents;
-    size_t index;
-
-    if (path == NULL || path[0] == '<' || !resolve_path(path, resolved)) {
-        return NULL;
-    }
-    for (index = 0; index < files->count; ++index) {
-        if (_stricmp(files->items[index].path, resolved) == 0) {
-            return &files->items[index];
-        }
-    }
-    if (!read_file(resolved, &contents)) {
-        return NULL;
-    }
-    file = LIST_PUSH(files);
-    file->path = copy_string_range(resolved, strlen(resolved));
-    file->contents = contents;
-    return file;
-}
-
-void source_line_column(const Buffer *source, size_t offset, size_t *line,
-                        size_t *column)
-{
-    size_t index;
-
-    *line = *column = 1;
-    for (index = 0; index < offset; ++index) {
-        if (source->data[index] == '\n') {
-            ++*line;
-            *column = 1;
-        } else {
-            ++*column;
-        }
-    }
-}
-
-Result *find_parent_result(Results *results, const char *file, size_t start,
-                           size_t finish)
-{
-    Result *parent = NULL;
-    size_t index, smallest_span = SIZE_MAX;
-
-    for (index = 0; index < results->count; ++index) {
-        Result *candidate = &results->items[index];
-        if ((strcmp(candidate->kind, "struct") == 0 ||
-             strcmp(candidate->kind, "union") == 0) &&
-            _stricmp(candidate->file, file) == 0 && candidate->start < start &&
-            candidate->finish >= finish &&
-            candidate->finish - candidate->start < smallest_span) {
-            parent = candidate;
-            smallest_span = candidate->finish - candidate->start;
-        }
-    }
-    return parent;
-}
-
-/* Records a declaration; nesting, line/column and the result tag are derived. */
-void add_result(Results *results, const char *path, const char *primary_path,
-                const Buffer *source, const char *kind, const char *name,
-                const Result *parent, size_t start, size_t finish,
-                int typedef_decl, int commented)
-{
-    const char *result_name = name != NULL && name[0] != '\0' ? name : "<anonymous>";
-    char *parent_path = copy_string_range("", 0), *tag;
-    size_t size, index;
-    Result result = {0};
-
-    if (parent != NULL) {
-        size = strlen(parent->parent) + strlen(parent->name) + 2;
-        parent_path = (char *)xrealloc(parent_path, size);
-        snprintf(parent_path, size, "%s%s%s", parent->parent,
-                 parent->parent[0] != '\0' ? "." : "", parent->name);
-    }
-    source_line_column(source, start, &result.line, &result.column);
-    size = strlen(path) + strlen(kind) + strlen(result_name) + strlen(parent_path) + 128;
-    tag = (char *)xrealloc(NULL, size);
-    snprintf(tag, size, "%s|%zu:%zu|%zu-%zu|%s|%s|%s", path, result.line, result.column,
-             start, finish, kind, result_name, parent_path);
-    for (index = 0; index < results->count; ++index) {
-        if (strcmp(results->items[index].tag, tag) == 0) {
-            free(tag);
-            free(parent_path);
-            return;
-        }
-    }
-    result.file = copy_string_range(path, strlen(path));
-    result.kind = copy_string_range(kind, strlen(kind));
-    result.name = copy_string_range(result_name, strlen(result_name));
-    result.parent = parent_path;
-    result.tag = tag;
-    result.snippet = copy_string_range(source->data + start, finish - start);
-    result.start = start;
-    result.finish = finish;
-    result.tag_number = results->count + 1;
-    result.primary = _stricmp(path, primary_path) == 0;
-    result.nested = parent != NULL;
-    result.typedef_decl = typedef_decl;
-    result.commented = commented;
-    *LIST_PUSH(results) = result;
-}
-
 static const char *aggregate_markers[] = {"\"kind\": \"RecordDecl\"",
                                           "\"kind\": \"EnumDecl\""};
 
@@ -452,13 +347,26 @@ static size_t include_trailing_semicolon(const char *source, size_t source_size,
 static int diagnostic_position(const char *line, const char *line_end,
                                const char *input_path, size_t *row, size_t *column)
 {
-    size_t length = strlen(input_path);
+    const char *diagnostic_path = input_path;
+    size_t length = strlen(diagnostic_path);
     char *cursor;
     unsigned long parsed_row, parsed_column;
 
     if ((size_t)(line_end - line) <= length ||
-        _strnicmp(line, input_path, length) != 0 || line[length] != ':' ||
-        !isdigit((unsigned char)line[length + 1])) {
+        _strnicmp(line, diagnostic_path, length) != 0 || line[length] != ':') {
+        if (_stricmp(input_path, "STDIN") == 0 &&
+            (line_end - line >= 8 && _strnicmp(line, "<stdin>:", 8) == 0)) {
+            diagnostic_path = "<stdin>";
+            length = strlen(diagnostic_path);
+        } else if (_stricmp(input_path, "STDIN") == 0 &&
+                   line_end - line >= 2 && line[0] == '-' && line[1] == ':') {
+            diagnostic_path = "-";
+            length = 1;
+        } else {
+            return 0;
+        }
+    }
+    if (!isdigit((unsigned char)line[length + 1])) {
         return 0;
     }
     parsed_row = strtoul(line + length + 1, &cursor, 10);
@@ -649,7 +557,11 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
         if (location_end != NULL) {
             explicit_file = json_member_string(location, location_end, "file");
         }
-        if (explicit_file != NULL && explicit_file[0] != '\0' && explicit_file[0] != '<') {
+        if (options->stdin_mode && explicit_file != NULL &&
+            strcmp(explicit_file, "-") == 0) {
+            strcpy(current_file, unit_path);
+        } else if (explicit_file != NULL && explicit_file[0] != '\0' &&
+                   explicit_file[0] != '<') {
             char resolved[MAX_PATH];
             if (resolve_path(explicit_file, resolved)) {
                 strcpy(current_file, resolved);
@@ -720,216 +632,4 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
     }
     free(object_index.spans);
     return 1;
-}
-
-static int tag_file_matches(const Result *result, const char *file, size_t length)
-{
-    const char *candidate = result->file;
-    const char *separator = NULL;
-    size_t index, candidate_length = strlen(candidate);
-
-    for (index = 0; index < length; ++index) {
-        if (file[index] == '/' || file[index] == '\\') {
-            separator = file + index;
-        }
-    }
-    if (separator == NULL) {
-        const char *last_separator = strrchr(candidate, '\\');
-        const char *last_forward_separator = strrchr(candidate, '/');
-        if (last_separator == NULL ||
-            (last_forward_separator != NULL && last_forward_separator > last_separator)) {
-            last_separator = last_forward_separator;
-        }
-        candidate = last_separator != NULL ? last_separator + 1 : candidate;
-        return strlen(candidate) == length && _strnicmp(candidate, file, length) == 0;
-    }
-
-    if (length > candidate_length) {
-        return 0;
-    }
-    candidate += candidate_length - length;
-    for (index = 0; index < length; ++index) {
-        char left = candidate[index], right = file[index];
-        if (left == '/') {
-            left = '\\';
-        }
-        if (right == '/') {
-            right = '\\';
-        }
-        if (tolower((unsigned char)left) != tolower((unsigned char)right)) {
-            return 0;
-        }
-    }
-    return candidate == result->file || candidate[-1] == '\\' || candidate[-1] == '/';
-}
-
-static int parse_tag_number(const char **cursor, const char *end, size_t *number)
-{
-    size_t value = 0;
-    const char *position = *cursor;
-
-    if (position < end && *position == '#') {
-        ++position;
-    }
-    if (position == end || !isdigit((unsigned char)*position)) {
-        return 0;
-    }
-    while (position < end && isdigit((unsigned char)*position)) {
-        size_t digit = (size_t)(*position - '0');
-        if (value > (SIZE_MAX - digit) / 10) {
-            return 0;
-        }
-        value = value * 10 + digit;
-        ++position;
-    }
-    *cursor = position;
-    *number = value;
-    return 1;
-}
-
-static int tag_selector_atom_matches(const Result *result, const char *start,
-                                     const char *end)
-{
-    const char *cursor = start, *range;
-    size_t lower, upper;
-
-    if ((size_t)(end - start) == strlen(result->tag) &&
-        memcmp(start, result->tag, (size_t)(end - start)) == 0) {
-        return 1;
-    }
-    if (end - start >= 2 && *start == '[' && end[-1] == ']') {
-        ++start;
-        --end;
-        range = start;
-        while (range + 1 < end && !(range[0] == '.' && range[1] == '.')) {
-            ++range;
-        }
-        if (range + 1 < end) {
-            cursor = start;
-            if (!parse_tag_number(&cursor, range, &lower) ||
-                cursor != range) {
-                return 0;
-            }
-            cursor = range + 2;
-            if (!parse_tag_number(&cursor, end, &upper) || cursor != end) {
-                return 0;
-            }
-            return lower <= result->tag_number && result->tag_number <= upper;
-        }
-    }
-    cursor = start;
-    return parse_tag_number(&cursor, end, &lower) && cursor == end &&
-           lower == result->tag_number;
-}
-
-static int tag_selector_matches(const Result *result, const char *selector)
-{
-    const char *start = selector, *end = selector + strlen(selector), *cursor;
-
-    while (start < end && isspace((unsigned char)*start)) {
-        ++start;
-    }
-    while (end > start && isspace((unsigned char)end[-1])) {
-        --end;
-    }
-    if (start == end) {
-        return 0;
-    }
-    if ((size_t)(end - start) == strlen(result->tag) &&
-        memcmp(start, result->tag, (size_t)(end - start)) == 0) {
-        return 1;
-    }
-
-    for (cursor = start; cursor < end; ++cursor) {
-        if (*cursor == ':' && cursor + 1 < end &&
-            (cursor[1] == '#' || cursor[1] == '[' || cursor[1] == '(')) {
-            if (!tag_file_matches(result, start, (size_t)(cursor - start))) {
-                return 0;
-            }
-            start = cursor + 1;
-            break;
-        }
-    }
-    while (start < end && isspace((unsigned char)*start)) {
-        ++start;
-    }
-    while (end > start && isspace((unsigned char)end[-1])) {
-        --end;
-    }
-    if (end - start >= 2 && *start == '(' && end[-1] == ')') {
-        ++start;
-        --end;
-    }
-
-    cursor = start;
-    while (cursor < end) {
-        const char *token;
-        while (cursor < end &&
-               (isspace((unsigned char)*cursor) || *cursor == ',')) {
-            ++cursor;
-        }
-        token = cursor;
-        while (cursor < end &&
-               !isspace((unsigned char)*cursor) && *cursor != ',') {
-            ++cursor;
-        }
-        if (token < cursor && tag_selector_atom_matches(result, token, cursor)) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static int result_is_selected(const Result *result, const Options *options,
-                              const StringList *reachable_types)
-{
-    size_t index;
-
-    if (result->nested && !options->scan_nested) {
-        return 0;
-    }
-    if (!result->primary && string_list_contains(&options->sources, result->file) &&
-        !options->all_sources &&
-        !string_list_find(reachable_types, result->name, strlen(result->name), 0)) {
-        return 0;
-    }
-    for (index = 0; index < options->include_tags.count &&
-                    !tag_selector_matches(result, options->include_tags.items[index]);) {
-        ++index;
-    }
-    if (options->include_tags.count > 0 && index == options->include_tags.count) {
-        return 0;
-    }
-    for (index = 0; index < options->exclude_tags.count; ++index) {
-        if (tag_selector_matches(result, options->exclude_tags.items[index])) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-void print_results(const Results *results, const Options *options,
-                   const StringList *reachable_types)
-{
-    size_t index, count = 0;
-
-    for (index = 0; index < results->count; ++index) {
-        const Result *result = &results->items[index];
-        if (!result_is_selected(result, options, reachable_types)) {
-            continue;
-        }
-        printf("%s[#%zu] %s%s\n", count++ > 0 ? "\n" : "", result->tag_number,
-               result->tag, result->commented ? " (comment)" : "");
-        if (result->commented) {
-            puts("/*\n...");
-        }
-        fwrite(result->snippet, 1, strlen(result->snippet), stdout);
-        putchar('\n');
-        if (result->commented) {
-            puts("...\n*/");
-        }
-    }
-    if (count == 0) {
-        puts("no data structure information found");
-    }
 }
