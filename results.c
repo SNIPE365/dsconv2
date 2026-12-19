@@ -68,6 +68,64 @@ Result *find_parent_result(Results *results, const char *file, size_t start,
     return parent;
 }
 
+static size_t declaration_end(const Buffer *source, size_t start, size_t finish)
+{
+    size_t index, parentheses = 0, brackets = 0, braces = 0;
+    char quote = '\0';
+
+    for (index = start; index < finish; ++index) {
+        char character = source->data[index];
+
+        if (quote != '\0') {
+            if (character == '\\' && index + 1 < finish) {
+                ++index;
+            } else if (character == quote) {
+                quote = '\0';
+            }
+            continue;
+        }
+        if (character == '/' && index + 1 < finish &&
+            source->data[index + 1] == '/') {
+            while (index < finish && source->data[index] != '\n') {
+                ++index;
+            }
+            continue;
+        }
+        if (character == '/' && index + 1 < finish &&
+            source->data[index + 1] == '*') {
+            index += 2;
+            while (index + 1 < finish &&
+                   !(source->data[index] == '*' &&
+                     source->data[index + 1] == '/')) {
+                ++index;
+            }
+            if (index + 1 < finish) {
+                ++index;
+            }
+            continue;
+        }
+        if (character == '"' || character == '\'') {
+            quote = character;
+        } else if (character == '(') {
+            ++parentheses;
+        } else if (character == ')' && parentheses > 0) {
+            --parentheses;
+        } else if (character == '[') {
+            ++brackets;
+        } else if (character == ']' && brackets > 0) {
+            --brackets;
+        } else if (character == '{') {
+            ++braces;
+        } else if (character == '}' && braces > 0) {
+            --braces;
+        } else if (character == '=' && parentheses == 0 && brackets == 0 &&
+                   braces == 0) {
+            return index;
+        }
+    }
+    return finish;
+}
+
 /* Records a declaration; nesting, line/column and the result tag are derived. */
 void add_result(Results *results, const char *path, const char *primary_path,
                 const Buffer *source, const char *kind, const char *name,
@@ -76,7 +134,9 @@ void add_result(Results *results, const char *path, const char *primary_path,
 {
     const char *result_name = name != NULL && name[0] != '\0' ? name : "<anonymous>";
     char *parent_path = copy_string_range("", 0), *tag;
-    size_t size, index, tag_number = 1;
+    size_t size, index, tag_number = 1, tag_length;
+    size_t declaration_finish = declaration_end(source, start, finish);
+    int pending_space = 0;
     Result result = {0};
 
     if (parent != NULL) {
@@ -86,10 +146,30 @@ void add_result(Results *results, const char *path, const char *primary_path,
                  parent->parent[0] != '\0' ? "." : "", parent->name);
     }
     source_line_column(source, start, &result.line, &result.column);
-    size = strlen(path) + strlen(kind) + strlen(result_name) + strlen(parent_path) + 128;
+    size = strlen(path) + strlen(kind) + strlen(result_name) +
+           strlen(parent_path) + (finish - start) + 128;
     tag = (char *)xrealloc(NULL, size);
     snprintf(tag, size, "%s|%zu:%zu|%zu-%zu|%s|%s|%s", path, result.line, result.column,
              start, finish, kind, result_name, parent_path);
+    tag_length = strlen(tag);
+    tag[tag_length++] = '|';
+    for (index = start; index < declaration_finish; ++index) {
+        unsigned char character = (unsigned char)source->data[index];
+
+        if (isspace(character)) {
+            pending_space = 1;
+        } else {
+            if (pending_space && tag[tag_length - 1] != '|') {
+                tag[tag_length++] = ' ';
+            }
+            tag[tag_length++] = (char)character;
+            pending_space = 0;
+        }
+    }
+    if (declaration_finish < finish) {
+        tag[tag_length++] = ';';
+    }
+    tag[tag_length] = '\0';
     for (index = 0; index < results->count; ++index) {
         if (strcmp(results->items[index].tag, tag) == 0) {
             free(tag);

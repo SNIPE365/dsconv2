@@ -94,9 +94,6 @@ void add_result(Results *results, const char *path, const char *primary_path,
                 int typedef_decl, int commented);
 Result *find_parent_result(Results *results, const char *file, size_t start,
                            size_t finish);
-int has_array_declarator(const Buffer *source, size_t start, size_t finish,
-                         const char *name);
-
 int run_clang(const char *input_path, const Options *options,
               const Buffer *stdin_source, Buffer *ast, Buffer *diagnostics);
 int scan_ast(const Buffer *ast, const Buffer *diagnostics,

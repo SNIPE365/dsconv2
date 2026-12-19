@@ -29,32 +29,6 @@ static const char *skip_trivia(const char *cursor, const char *end, int line_mod
     }
 }
 
-/* Is the first whole-word use of `name` in [start, finish) followed by '['? */
-int has_array_declarator(const Buffer *source, size_t start, size_t finish,
-                         const char *name)
-{
-    size_t length, offset;
-    const char *limit = source->data + finish, *at, *after;
-
-    if (name == NULL || name[0] == '\0' || name[0] == '<') {
-        return 0;
-    }
-    length = strlen(name);
-    if (finish > source->length || start > finish || length > finish - start) {
-        return 0;
-    }
-    for (offset = start; offset + length <= finish; ++offset) {
-        at = source->data + offset;
-        if (memcmp(at, name, length) == 0 &&
-            !(offset > start && is_identifier_part(at[-1])) &&
-            !(offset + length < finish && is_identifier_part(at[length]))) {
-            after = skip_trivia(at + length, limit, 0);
-            return after < limit && *after == '[';
-        }
-    }
-    return 0;
-}
-
 typedef struct {
     const char *start, *name, *name_end, *end;
     int pointer;

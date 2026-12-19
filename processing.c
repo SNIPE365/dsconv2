@@ -70,12 +70,19 @@ static int is_defined(const StringList *defines, const char *macro)
 void add_stdin_source(SourceFiles *source_files, Options *options)
 {
     SourceFile *source = LIST_PUSH(source_files);
+    char *stdin_path;
+    size_t index;
 
     source->path = copy_string_range("STDIN", 5);
     source->contents = options->stdin_source;
     options->stdin_source.data = NULL;
     options->stdin_source.length = 0;
     string_list_add(&options->sources, "STDIN");
+    stdin_path = options->sources.items[options->sources.count - 1];
+    for (index = options->sources.count - 1; index > 0; --index) {
+        options->sources.items[index] = options->sources.items[index - 1];
+    }
+    options->sources.items[0] = stdin_path;
 }
 
 int process_unit(const char *unit_path, const char *primary_path,

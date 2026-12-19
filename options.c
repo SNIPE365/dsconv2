@@ -17,13 +17,19 @@ static int is_fully_qualified_path(const char *path)
     return 0;
 }
 
-static int add_source_path(Options *options, const char *path)
+static int has_source_extension(const char *path)
 {
     const char *extension = strrchr(path, '.');
+
+    return extension != NULL &&
+           (_stricmp(extension, ".c") == 0 || _stricmp(extension, ".h") == 0);
+}
+
+static int add_source_path(Options *options, const char *path)
+{
     char resolved[MAX_PATH];
 
-    if (extension == NULL ||
-        (_stricmp(extension, ".c") != 0 && _stricmp(extension, ".h") != 0)) {
+    if (!has_source_extension(path)) {
         fprintf(stderr, "Input must be a .c or .h file: %s\n", path);
         return 0;
     }
@@ -243,6 +249,7 @@ static void print_usage(const char *program)
             "  -stdin [CODE]             Read piped C, or quoted inline CODE (legacy alias)\n"
             "                            Use ^ inside -stdin CODE for newlines\n"
             "                            Or pipe an echo block: (echo line1&echo line2)|dsconv2.exe -stdin\n"
+            "                            Source files may also be supplied; stdin is scanned first\n"
             "                            With no source path, redirected stdin is read automatically\n"
             "  -scan-includes on|off     Scan included files (default off)\n"
             "  -include-dir PATH         Add a Clang header search directory\n"
@@ -260,12 +267,13 @@ static void print_usage(const char *program)
             "filename.c:[#1..#-1], or filename.c:(#1 #-1). Negative numbers\n"
             "count backward within each file; #-1 is the last match.\n"
             "By default, secondary source files contribute only referenced types;\n"
+            "when combined with stdin, all listed source declarations are included.\n"
             "comments, conditional branches, and nested structures are scanned;\n"
             "comment results are printed wrapped in /* ... */. Includes default\n"
             "to off and can be selected individually with -scan-header.\n"
             "Recognized kinds: struct, union, enum, array, pointer-array.\n"
             "Standalone scalar pointers are ignored. Tags include absolute path,\n"
-            "location, kind, name, and parent/member path.\n",
+            "location, kind, name, parent/member path, and the declaration.\n",
             program);
 }
 
@@ -345,7 +353,8 @@ int parse_options(int argc, char **argv, Options *options)
             }
             options->stdin_mode = 1;
             options->interactive_mode = table[entry].kind == INTERACTIVE_INPUT;
-            if (index + 1 < argc && argv[index + 1][0] != '-') {
+            if (index + 1 < argc && argv[index + 1][0] != '-' &&
+                !has_source_extension(argv[index + 1])) {
                 set_inline_stdin_source(
                     &options->stdin_source, argv[++index],
                     table[entry].kind == STDIN_INPUT);
@@ -399,10 +408,7 @@ int parse_options(int argc, char **argv, Options *options)
         string_list_add((StringList *)target, value);
         if (table[entry].kind == TAG_LIST) {
             while (index + 1 < argc && argv[index + 1][0] != '-') {
-                const char *next_extension = strrchr(argv[index + 1], '.');
-                if (next_extension != NULL &&
-                    (_stricmp(next_extension, ".c") == 0 ||
-                     _stricmp(next_extension, ".h") == 0)) {
+                if (has_source_extension(argv[index + 1])) {
                     break;
                 }
                 string_list_add((StringList *)target, argv[++index]);
@@ -420,11 +426,8 @@ int parse_options(int argc, char **argv, Options *options)
             return 0;
         }
     }
-    if (options->stdin_mode && options->sources.count > 0) {
-        fputs("-stdin cannot be combined with source files or -file-list.\n", stderr);
-        return 0;
-    }
-    if (options->stdin_mode && options->skip_sources.count > 0) {
+    if (options->stdin_mode && options->sources.count == 0 &&
+        options->skip_sources.count > 0) {
         fputs("-skip-source cannot be used with -stdin.\n", stderr);
         return 0;
     }

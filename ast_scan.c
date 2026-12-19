@@ -466,13 +466,11 @@ static char *read_node_type(const char *object, const char *object_end,
 /* On success result_kind is set and, for variables/fields/typedefs, *type_out
    receives the node's qualType (owned by the caller). */
 static int node_is_data_structure(const char *kind, const char *object,
-                                  const char *object_end, const Buffer *source,
-                                  size_t start, size_t finish, const char *name,
+                                  const char *object_end,
                                   char *result_kind, char **type_out,
                                   const JsonObjectIndex *object_index,
                                   const char *json_start)
 {
-    const char *inner;
     char *type;
     int is_array, has_pointer;
 
@@ -495,12 +493,6 @@ static int node_is_data_structure(const char *kind, const char *object,
             *type_out = type;
             return 1;
         }
-        free(type);
-        return 0;
-    }
-    inner = find_direct_property(object, object_end, "inner");
-    if (has_pointer && !has_array_declarator(source, start, finish, name) &&
-        !(inner != NULL && found_before(inner, object_end, "\"kind\": \"InitListExpr\""))) {
         free(type);
         return 0;
     }
@@ -589,8 +581,7 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
             finish <= source_file->contents.length) {
             name = json_member_string(object, header_end, "name");
             candidate = node_is_data_structure(kind, object, object_end,
-                                               &source_file->contents, start, finish,
-                                               name, result_kind, &type,
+                                               result_kind, &type,
                                                &object_index, ast->data);
             is_field = strcmp(kind, "FieldDecl") == 0;
             if (candidate || is_field) {

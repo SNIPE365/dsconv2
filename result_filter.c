@@ -216,6 +216,7 @@ static int result_is_selected(const Result *result, size_t file_count,
     }
     if (!result->primary && string_list_contains(&options->sources, result->file) &&
         !options->all_sources &&
+        !(options->stdin_mode && options->sources.count > 1) &&
         !string_list_find(reachable_types, result->name, strlen(result->name), 0)) {
         return 0;
     }
