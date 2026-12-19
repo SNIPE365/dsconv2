@@ -19,12 +19,5 @@ if errorlevel 1 (
     exit /b 1
 )
 
-copy /y dsconv2.exe dsconv.exe >nul
-if errorlevel 1 (
-    echo ERROR: Could not update dsconv.exe.
-    pause
-    exit /b 1
-)
-
 pause
 cmd /k
