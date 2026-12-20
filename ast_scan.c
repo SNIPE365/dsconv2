@@ -14,7 +14,9 @@ typedef struct {
     size_t count, capacity;
 } JsonOffsetStack;
 
-static const char *skip_whitespace(const char *text, const char *end)
+static const char
+*skip_whitespace(const char *text,
+                 const char *end)
 {
     while (text < end && isspace((unsigned char)*text)) {
         ++text;
@@ -23,7 +25,10 @@ static const char *skip_whitespace(const char *text, const char *end)
 }
 
 /* First "name": occurrence anywhere inside [object, end); returns its value. */
-static const char *find_property(const char *object, const char *end, const char *name)
+static const char
+*find_property(const char *object,
+               const char *end,
+               const char *name)
 {
     char key[64];
     const char *found = object, *value;
@@ -39,8 +44,13 @@ static const char *find_property(const char *object, const char *end, const char
     return NULL;
 }
 
-/* End of the JSON value (string, object, array or scalar) starting at value. */
-static const char *json_value_end(const char *value, const char *limit)
+/* End of the JSON
+value(string,
+      object,
+      array or scalar) starting at value. */
+static const char
+*json_value_end(const char *value,
+                const char *limit)
 {
     const char *cursor = value;
     int depth = 0, in_string = 0;
@@ -71,14 +81,18 @@ static const char *json_value_end(const char *value, const char *limit)
     return NULL;
 }
 
-static const char *json_object_end(const char *object, const char *limit)
+static const char
+*json_object_end(const char *object,
+                 const char *limit)
 {
     return object != NULL && object < limit && *object == '{'
                ? json_value_end(object, limit)
                : NULL;
 }
 
-static void index_json_objects(const Buffer *json, JsonObjectIndex *index)
+static void
+index_json_objects(const Buffer *json,
+                   JsonObjectIndex *index)
 {
     JsonOffsetStack open = {0};
     size_t position;
@@ -121,10 +135,11 @@ static void index_json_objects(const Buffer *json, JsonObjectIndex *index)
     free(open.items);
 }
 
-static const char *indexed_json_object_end(const JsonObjectIndex *index,
-                                           const char *object,
-                                           const char *limit,
-                                           const char *json_start)
+static const char
+*indexed_json_object_end(const JsonObjectIndex *index,
+                         const char *object,
+                         const char *limit,
+                         const char *json_start)
 {
     size_t offset, low = 0, high = index->count;
 
@@ -149,9 +164,12 @@ static const char *indexed_json_object_end(const JsonObjectIndex *index,
     return json_object_end(object, limit);
 }
 
-/* Value of a member of this object itself (not of nested objects). */
-static const char *find_direct_property(const char *object, const char *end,
-                                        const char *name)
+/* Value of a member of this object
+itself(not of nested objects). */
+static const char
+*find_direct_property(const char *object,
+                      const char *end,
+                      const char *name)
 {
     const char *cursor = object + 1, *key_end, *value;
     size_t length = strlen(name);
@@ -184,7 +202,10 @@ static const char *find_direct_property(const char *object, const char *end,
     return NULL;
 }
 
-static char *json_member_string(const char *object, const char *end, const char *name)
+static char
+*json_member_string(const char *object,
+                    const char *end,
+                    const char *name)
 {
     const char *value = find_direct_property(object, end, name), *cursor;
     char *result, *output;
@@ -209,22 +230,30 @@ static char *json_member_string(const char *object, const char *end, const char 
     return result;
 }
 
-static int json_number(const char *object, const char *end, const char *name,
-                       size_t *number)
+static (int,
+        size_t)
+json_number(const char *object,
+            const char *end,
+            const char *name)
 {
     const char *value = end != NULL ? find_property(object, end, name) : NULL;
     char *parsed_end;
     unsigned long parsed;
 
     if (value == NULL || value >= end || !isdigit((unsigned char)*value)) {
-        return 0;
+        return 0, 0;
     }
     parsed = strtoul(value, &parsed_end, 10);
-    *number = (size_t)parsed;
-    return parsed_end <= end;
+    if (parsed_end > end) {
+        return 0, 0;
+    }
+    return 1, (size_t)parsed;
 }
 
-static int found_before(const char *from, const char *end, const char *needle)
+static int
+found_before(const char *from,
+             const char *end,
+             const char *needle)
 {
     const char *hit = strstr(from, needle);
     return hit != NULL && hit < end;
@@ -234,8 +263,11 @@ static const char *aggregate_markers[] = {"\"kind\": \"RecordDecl\"",
                                           "\"kind\": \"EnumDecl\""};
 
 /* Complete struct/union definitions and non-empty enums are data structures. */
-static int aggregate_kind(const char *kind, const char *node, const char *end,
-                          char *result_kind)
+static (int,
+        const char *)
+aggregate_kind(const char *kind,
+               const char *node,
+               const char *end)
 {
     const char *inner = find_direct_property(node, end, "inner");
     const char *properties_end = inner != NULL ? inner : end;
@@ -246,27 +278,27 @@ static int aggregate_kind(const char *kind, const char *node, const char *end,
     if (strcmp(kind, "EnumDecl") == 0) {
         found = inner != NULL &&
                 found_before(inner, end, "\"kind\": \"EnumConstantDecl\"");
-        if (found) {
-            strcpy(result_kind, "enum");
-        }
-        return found;
+        return found, found ? "enum" : NULL;
     }
     complete = find_direct_property(node, properties_end, "completeDefinition");
     tag = json_member_string(node, properties_end, "tagUsed");
     found = complete != NULL && strncmp(complete, "true", 4) == 0 && tag != NULL &&
             (strcmp(tag, "struct") == 0 || strcmp(tag, "union") == 0);
-    if (found) {
-        strcpy(result_kind, tag);
+    {
+        const char *result_kind =
+            found ? (strcmp(tag, "struct") == 0 ? "struct" : "union") : NULL;
+        free(tag);
+        return found, result_kind;
     }
-    free(tag);
-    return found;
 }
 
 /* A typedef wrapping an inline struct/union/enum definition. */
-static int find_complete_aggregate_kind(const char *object, const char *end,
-                                        char *result_kind,
-                                        const JsonObjectIndex *object_index,
-                                        const char *json_start)
+static (int,
+        const char *)
+find_complete_aggregate_kind(const char *object,
+                             const char *end,
+                             const JsonObjectIndex *object_index,
+                             const char *json_start)
 {
     const char *search = object;
 
@@ -282,26 +314,33 @@ static int find_complete_aggregate_kind(const char *object, const char *end,
             }
         }
         if (marker == NULL) {
-            return 0;
+            return 0, NULL;
         }
         for (node = marker; node > object && *node != '{';) {
             --node;
         }
         if ((node_end = indexed_json_object_end(object_index, node, end,
                                                 json_start)) == NULL) {
-            return 0;
+            return 0, NULL;
         }
-        if (aggregate_kind(which ? "EnumDecl" : "RecordDecl", node, node_end,
-                           result_kind)) {
-            return 1;
+        {
+            struct dsconv_generated_return_aggregate_kind result =
+                aggregate_kind(which ? "EnumDecl" : "RecordDecl", node, node_end);
+            if (result.dsconv_value_0) {
+                return 1, result.dsconv_value_1;
+            }
         }
         search = marker + strlen(aggregate_markers[which]);
     }
 }
 
-static int get_source_range(const char *object, const char *end, size_t *start,
-                            size_t *finish, const JsonObjectIndex *object_index,
-                            const char *json_start)
+static (int,
+        size_t,
+        size_t)
+get_source_range(const char *object,
+                 const char *end,
+                 const JsonObjectIndex *object_index,
+                 const char *json_start)
 {
     const char *inner = find_property(object, end, "inner");
     const char *header_end = inner != NULL ? inner : end;
@@ -309,10 +348,10 @@ static int get_source_range(const char *object, const char *end, size_t *start,
     const char *range_end =
         indexed_json_object_end(object_index, range, header_end, json_start);
     const char *begin, *last, *begin_end, *last_end;
-    size_t end_offset, token_length;
+    size_t start, end_offset, token_length;
 
     if (range_end == NULL) {
-        return 0;
+        return 0, 0, 0;
     }
     begin = find_property(range, range_end, "begin");
     last = find_property(range, range_end, "end");
@@ -320,18 +359,32 @@ static int get_source_range(const char *object, const char *end, size_t *start,
         indexed_json_object_end(object_index, begin, range_end, json_start);
     last_end =
         indexed_json_object_end(object_index, last, range_end, json_start);
-    if (!json_number(begin, begin_end, "offset", start) ||
-        !json_number(last, last_end, "offset", &end_offset) ||
-        !json_number(last, last_end, "tokLen", &token_length) ||
-        end_offset > SIZE_MAX - token_length) {
-        return 0;
+    {
+        struct dsconv_generated_return_json_number begin_offset =
+            json_number(begin, begin_end, "offset");
+        struct dsconv_generated_return_json_number last_offset =
+            json_number(last, last_end, "offset");
+        struct dsconv_generated_return_json_number last_token_length =
+            json_number(last, last_end, "tokLen");
+
+        if (!begin_offset.dsconv_value_0 || !last_offset.dsconv_value_0 ||
+            !last_token_length.dsconv_value_0) {
+            return 0, 0, 0;
+        }
+        start = begin_offset.dsconv_value_1;
+        end_offset = last_offset.dsconv_value_1;
+        token_length = last_token_length.dsconv_value_1;
     }
-    *finish = end_offset + token_length;
-    return *finish >= *start;
+    if (end_offset > SIZE_MAX - token_length) {
+        return 0, 0, 0;
+    }
+    return end_offset + token_length >= start, start, end_offset + token_length;
 }
 
-static size_t include_trailing_semicolon(const char *source, size_t source_size,
-                                         size_t finish)
+static size_t
+include_trailing_semicolon(const char *source,
+                           size_t source_size,
+                           size_t finish)
 {
     size_t cursor = finish;
 
@@ -342,10 +395,30 @@ static size_t include_trailing_semicolon(const char *source, size_t source_size,
     return cursor < source_size && source[cursor] == ';' ? cursor + 1 : finish;
 }
 
+static int
+is_stdin_path(const char *path)
+{
+    const char *cursor;
+
+    if (_stricmp(path, "STDIN") == 0) {
+        return 1;
+    }
+    if (_strnicmp(path, "STDIN[", 6) != 0) {
+        return 0;
+    }
+    for (cursor = path + 6; isdigit((unsigned char)*cursor); ++cursor) {
+    }
+    return cursor > path + 6 && cursor[0] == ']' && cursor[1] == '\0';
+}
+
 /* Parses "<input_path>:LINE:COL: error|warning: expected ..." into 1-based
    line and column; other diagnostics are ignored. */
-static int diagnostic_position(const char *line, const char *line_end,
-                               const char *input_path, size_t *row, size_t *column)
+static (int,
+        size_t,
+        size_t)
+diagnostic_position(const char *line,
+                    const char *line_end,
+                    const char *input_path)
 {
     const char *diagnostic_path = input_path;
     size_t length = strlen(diagnostic_path);
@@ -354,50 +427,55 @@ static int diagnostic_position(const char *line, const char *line_end,
 
     if ((size_t)(line_end - line) <= length ||
         _strnicmp(line, diagnostic_path, length) != 0 || line[length] != ':') {
-        if (_stricmp(input_path, "STDIN") == 0 &&
+        if (is_stdin_path(input_path) &&
             (line_end - line >= 8 && _strnicmp(line, "<stdin>:", 8) == 0)) {
             diagnostic_path = "<stdin>";
             length = strlen(diagnostic_path);
-        } else if (_stricmp(input_path, "STDIN") == 0 &&
+        } else if (is_stdin_path(input_path) &&
                    line_end - line >= 2 && line[0] == '-' && line[1] == ':') {
             diagnostic_path = "-";
             length = 1;
         } else {
-            return 0;
+            return 0, 0, 0;
         }
     }
     if (!isdigit((unsigned char)line[length + 1])) {
-        return 0;
+        return 0, 0, 0;
     }
     parsed_row = strtoul(line + length + 1, &cursor, 10);
     if (*cursor != ':' || !isdigit((unsigned char)cursor[1])) {
-        return 0;
+        return 0, 0, 0;
     }
     parsed_column = strtoul(cursor + 1, &cursor, 10);
     if (parsed_row == 0 || parsed_column == 0 ||
         (strncmp(cursor, ": error: expected ", 18) != 0 &&
          strncmp(cursor, ": warning: expected ", 20) != 0)) {
-        return 0;
+        return 0, 0, 0;
     }
-    *row = (size_t)parsed_row;
-    *column = (size_t)parsed_column;
-    return 1;
+    return 1, (size_t)parsed_row, (size_t)parsed_column;
 }
 
-static int has_syntax_error_in_range(const Buffer *diagnostics, const Buffer *source,
-                                     const char *input_path, size_t start,
-                                     size_t finish)
+static int
+has_syntax_error_in_range(const Buffer *diagnostics,
+                          const Buffer *source,
+                          const char *input_path,
+                          size_t start,
+                          size_t finish)
 {
     const char *line = diagnostics->data, *limit = line + diagnostics->length;
     const char *line_end;
 
     for (; line < limit; line = line_end + (line_end < limit)) {
         size_t row, column, offset = 0, position;
+        struct dsconv_generated_return_diagnostic_position diagnostic;
 
         line_end = find_line_end(line, limit);
-        if (!diagnostic_position(line, line_end, input_path, &row, &column)) {
+        diagnostic = diagnostic_position(line, line_end, input_path);
+        if (!diagnostic.dsconv_value_0) {
             continue;
         }
+        row = diagnostic.dsconv_value_1;
+        column = diagnostic.dsconv_value_2;
         for (position = 1; position < row && offset < source->length;) {
             position += source->data[offset++] == '\n';
         }
@@ -409,7 +487,9 @@ static int has_syntax_error_in_range(const Buffer *diagnostics, const Buffer *so
     return 0;
 }
 
-static int should_scan_file(const Options *options, const char *path)
+static int
+should_scan_file(const Options *options,
+                 const char *path)
 {
     if (string_list_contains(&options->sources, path)) {
         return !string_list_contains(&options->skip_sources, path);
@@ -419,7 +499,9 @@ static int should_scan_file(const Options *options, const char *path)
 }
 
 /* Records the user-defined type names mentioned in a clang qualType string. */
-static void collect_type_identifiers(const char *type, StringList *names)
+static void
+collect_type_identifiers(const char *type,
+                         StringList *names)
 {
     static const char *keywords[] = {
         "auto",     "char",     "const",   "double",  "enum",      "extern",
@@ -449,9 +531,11 @@ static void collect_type_identifiers(const char *type, StringList *names)
     }
 }
 
-static char *read_node_type(const char *object, const char *object_end,
-                            const JsonObjectIndex *object_index,
-                            const char *json_start)
+static char
+*read_node_type(const char *object,
+                const char *object_end,
+                const JsonObjectIndex *object_index,
+                const char *json_start)
 {
     const char *inner = find_direct_property(object, object_end, "inner");
     const char *type = find_direct_property(object, inner != NULL ? inner : object_end, "type");
@@ -463,48 +547,60 @@ static char *read_node_type(const char *object, const char *object_end,
     return type_end != NULL ? json_member_string(type, type_end, "qualType") : NULL;
 }
 
-/* On success result_kind is set and, for variables/fields/typedefs, *type_out
-   receives the node's qualType (owned by the caller). */
-static int node_is_data_structure(const char *kind, const char *object,
-                                  const char *object_end,
-                                  char *result_kind, char **type_out,
-                                  const JsonObjectIndex *object_index,
-                                  const char *json_start)
+/* On success the result kind is static and, when present, type is caller-owned. */
+static (int,
+        const char *,
+        char *)
+node_is_data_structure(const char *kind,
+                       const char *object,
+                       const char *object_end,
+                       const JsonObjectIndex *object_index,
+                       const char *json_start)
 {
     char *type;
     int is_array, has_pointer;
 
     if (strcmp(kind, "RecordDecl") == 0 || strcmp(kind, "EnumDecl") == 0) {
-        return aggregate_kind(kind, object, object_end, result_kind);
+        struct dsconv_generated_return_aggregate_kind aggregate =
+            aggregate_kind(kind, object, object_end);
+        if (aggregate.dsconv_value_0) {
+            return 1, aggregate.dsconv_value_1, NULL;
+        }
+        return 0, NULL, NULL;
     }
     if (strcmp(kind, "VarDecl") != 0 && strcmp(kind, "FieldDecl") != 0 &&
         strcmp(kind, "TypedefDecl") != 0) {
-        return 0;
+        return 0, NULL, NULL;
     }
     if ((type = read_node_type(object, object_end, object_index, json_start)) == NULL) {
-        return 0;
+        return 0, NULL, NULL;
     }
     is_array = strchr(type, '[') != NULL;
     has_pointer = strchr(type, '*') != NULL;
     if (!is_array) {
-        if (strcmp(kind, "TypedefDecl") == 0 &&
-            find_complete_aggregate_kind(object, object_end, result_kind,
-                                         object_index, json_start)) {
-            *type_out = type;
-            return 1;
+        if (strcmp(kind, "TypedefDecl") == 0) {
+            struct dsconv_generated_return_find_complete_aggregate_kind aggregate =
+                find_complete_aggregate_kind(object, object_end,
+                                             object_index, json_start);
+            if (aggregate.dsconv_value_0) {
+                return 1, aggregate.dsconv_value_1, type;
+            }
         }
         free(type);
-        return 0;
+        return 0, NULL, NULL;
     }
-    strcpy(result_kind, has_pointer ? "pointer-array" : "array");
-    *type_out = type;
-    return 1;
+    return 1, has_pointer ? "pointer-array" : "array", type;
 }
 
-int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path,
-             const char *primary_path, const Options *options,
-             SourceFiles *source_files, Results *results,
-             StringList *reachable_types)
+int
+scan_ast(const Buffer *ast,
+         const Buffer *diagnostics,
+         const char *unit_path,
+         const char *primary_path,
+         const Options *options,
+         SourceFiles *source_files,
+         Results *results,
+         StringList *reachable_types)
 {
     static const char marker[] = "\"kind\": \"";
     const char *search = ast->data, *limit = ast->data + ast->length, *kind_value;
@@ -522,8 +618,9 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
         const char *object = kind_value, *object_end, *header_end, *location;
         const char *location_end;
         char *kind, *name = NULL, *type = NULL, *explicit_file = NULL;
-        char result_kind[32] = {0};
+        const char *result_kind = NULL;
         size_t start, finish;
+        struct dsconv_generated_return_get_source_range source_range;
         SourceFile *source_file;
         Result *parent = NULL;
         int candidate, is_field;
@@ -554,9 +651,10 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
             strcpy(current_file, unit_path);
         } else if (explicit_file != NULL && explicit_file[0] != '\0' &&
                    explicit_file[0] != '<') {
-            char resolved[MAX_PATH];
-            if (resolve_path(explicit_file, resolved)) {
+            char *resolved = resolve_path(explicit_file);
+            if (resolved != NULL) {
                 strcpy(current_file, resolved);
+                free(resolved);
             } else if (strlen(explicit_file) < sizeof(current_file)) {
                 strcpy(current_file, explicit_file);
             }
@@ -574,15 +672,23 @@ int scan_ast(const Buffer *ast, const Buffer *diagnostics, const char *unit_path
         }
 
         if (should_scan_file(options, current_file) &&
-            get_source_range(object, object_end, &start, &finish, &object_index,
-                             ast->data) &&
+            (source_range = get_source_range(object, object_end, &object_index,
+                                             ast->data),
+             source_range.dsconv_value_0) &&
+            (start = source_range.dsconv_value_1,
+             finish = source_range.dsconv_value_2, 1) &&
             (source_file = source_files_get(source_files, current_file)) != NULL &&
             start < source_file->contents.length &&
             finish <= source_file->contents.length) {
             name = json_member_string(object, header_end, "name");
-            candidate = node_is_data_structure(kind, object, object_end,
-                                               result_kind, &type,
-                                               &object_index, ast->data);
+            {
+                struct dsconv_generated_return_node_is_data_structure data =
+                    node_is_data_structure(kind, object, object_end,
+                                           &object_index, ast->data);
+                candidate = data.dsconv_value_0;
+                result_kind = data.dsconv_value_1;
+                type = data.dsconv_value_2;
+            }
             is_field = strcmp(kind, "FieldDecl") == 0;
             if (candidate || is_field) {
                 parent = find_parent_result(results, current_file, start, finish);

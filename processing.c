@@ -1,7 +1,9 @@
 #include "dsconv2_internal.h"
 
 /* Collects every macro named by #ifdef/#ifndef/#if/#elif in the source. */
-static void collect_conditional_macros(const Buffer *source, StringList *macros)
+static void
+collect_conditional_macros(const Buffer *source,
+                           StringList *macros)
 {
     const char *end = source->data + source->length, *line, *line_end;
 
@@ -56,7 +58,9 @@ static void collect_conditional_macros(const Buffer *source, StringList *macros)
     }
 }
 
-static int is_defined(const StringList *defines, const char *macro)
+static int
+is_defined(const StringList *defines,
+           const char *macro)
 {
     size_t index;
     for (index = 0; index < defines->count; ++index) {
@@ -67,37 +71,74 @@ static int is_defined(const StringList *defines, const char *macro)
     return 0;
 }
 
-void add_stdin_source(SourceFiles *source_files, Options *options)
+void
+add_stdin_source(SourceFiles *source_files,
+                 Options *options)
 {
-    SourceFile *source = LIST_PUSH(source_files);
-    char *stdin_path;
+    size_t count = options->stdin_segments.count > 0
+                       ? options->stdin_segments.count
+                       : 1;
     size_t index;
 
-    source->path = copy_string_range("STDIN", 5);
-    source->contents = options->stdin_source;
-    options->stdin_source.data = NULL;
-    options->stdin_source.length = 0;
-    string_list_add(&options->sources, "STDIN");
-    stdin_path = options->sources.items[options->sources.count - 1];
-    for (index = options->sources.count - 1; index > 0; --index) {
-        options->sources.items[index] = options->sources.items[index - 1];
+    options->stdin_source_count = count;
+    for (index = 0; index < count; ++index) {
+        char path[32];
+        char *stdin_path;
+        size_t position;
+        SourceFile *source = LIST_PUSH(source_files);
+
+        if (options->stdin_segments.count == 1 ||
+            options->stdin_segments.count == 0) {
+            strcpy(path, "STDIN");
+        } else {
+            snprintf(path, sizeof(path), "STDIN[%zu]", index + 1);
+        }
+        source->path = copy_string_range(path, strlen(path));
+        if (options->stdin_segments.count > 0) {
+            source->contents = options->stdin_segments.items[index];
+            options->stdin_segments.items[index].data = NULL;
+        } else {
+            source->contents = options->stdin_source;
+            options->stdin_source.data = NULL;
+            options->stdin_source.length = 0;
+        }
+        string_list_add(&options->sources, source->path);
+        stdin_path = options->sources.items[options->sources.count - 1];
+        for (position = options->sources.count - 1; position > index; --position) {
+            options->sources.items[position] = options->sources.items[position - 1];
+        }
+        options->sources.items[index] = stdin_path;
     }
-    options->sources.items[0] = stdin_path;
+    if (options->stdin_segments.count > 0) {
+        free(options->stdin_segments.items);
+        memset(&options->stdin_segments, 0, sizeof(options->stdin_segments));
+    }
 }
 
-int process_unit(const char *unit_path, const char *primary_path,
-                        const Options *options, SourceFiles *source_files,
-                        Results *results, StringList *reachable_types)
+int
+process_unit(const char *unit_path,
+             const char *primary_path,
+             const Options *options,
+             SourceFiles *source_files,
+             Results *results,
+             StringList *reachable_types)
 {
     Buffer ast = {NULL, 0}, diagnostics = {NULL, 0};
     StringList macros = {0};
     Options conditional = *options;
     SourceFile *unit_source = source_files_get(source_files, unit_path);
     size_t index;
-    int pass, success = 0;
+    size_t stdin_index;
+    int pass, success = 0, stdin_unit = 0;
 
     if (unit_source == NULL) {
         return 0;
+    }
+    for (stdin_index = 0; stdin_index < options->stdin_source_count; ++stdin_index) {
+        if (_stricmp(unit_path, options->sources.items[stdin_index]) == 0) {
+            stdin_unit = 1;
+            break;
+        }
     }
     memset(&conditional.defines, 0, sizeof(conditional.defines));
     /* Pass 1 parses as-is; pass 2 re-parses with every #if macro defined. */
@@ -130,12 +171,15 @@ int process_unit(const char *unit_path, const char *primary_path,
                     pass == 0 ? "initial" : "conditional");
             fflush(stderr);
         }
-        if (!run_clang(unit_path, run,
-                       options->stdin_mode && _stricmp(unit_path, "STDIN") == 0
-                           ? &unit_source->contents
-                           : NULL,
-                       &ast, &diagnostics)) {
-            goto cleanup;
+        {
+            struct dsconv_generated_return_run_clang clang_result =
+                run_clang(unit_path, run,
+                          stdin_unit ? &unit_source->contents : NULL);
+            ast = clang_result.dsconv_value_1;
+            diagnostics = clang_result.dsconv_value_2;
+            if (!clang_result.dsconv_value_0) {
+                goto cleanup;
+            }
         }
         if (options->verbose) {
             fprintf(stderr, "[DSCONV] %s: extracting declarations...\n", unit_path);

@@ -1,10 +1,11 @@
 #include "dsconv2_internal.h"
 
-SourceFile *source_files_get(SourceFiles *files, const char *path)
+SourceFile
+*source_files_get(SourceFiles *files,
+                  const char *path)
 {
-    char resolved[MAX_PATH];
+    char *resolved;
     SourceFile *file;
-    Buffer contents;
     size_t index;
 
     if (path == NULL) {
@@ -15,41 +16,54 @@ SourceFile *source_files_get(SourceFiles *files, const char *path)
             return &files->items[index];
         }
     }
-    if (path[0] == '<' || !resolve_path(path, resolved)) {
+    if (path[0] == '<' || (resolved = resolve_path(path)) == NULL) {
         return NULL;
     }
     for (index = 0; index < files->count; ++index) {
         if (_stricmp(files->items[index].path, resolved) == 0) {
+            free(resolved);
             return &files->items[index];
         }
     }
-    if (!read_file(resolved, &contents)) {
-        return NULL;
+    {
+        struct dsconv_generated_return_read_file contents_result =
+            read_file(resolved);
+        if (!contents_result.dsconv_value_0) {
+            free(resolved);
+            return NULL;
+        }
+        file = LIST_PUSH(files);
+        file->path = resolved;
+        file->contents = contents_result.dsconv_value_1;
     }
-    file = LIST_PUSH(files);
-    file->path = copy_string_range(resolved, strlen(resolved));
-    file->contents = contents;
     return file;
 }
 
-void source_line_column(const Buffer *source, size_t offset, size_t *line,
-                        size_t *column)
+(size_t,
+ size_t)
+source_line_column(const Buffer *source,
+                   size_t offset)
 {
+    size_t line = 1,
+           column = 1;
     size_t index;
 
-    *line = *column = 1;
     for (index = 0; index < offset; ++index) {
         if (source->data[index] == '\n') {
-            ++*line;
-            *column = 1;
+            ++line;
+            column = 1;
         } else {
-            ++*column;
+            ++column;
         }
     }
+    return line, column;
 }
 
-Result *find_parent_result(Results *results, const char *file, size_t start,
-                           size_t finish)
+Result
+*find_parent_result(Results *results,
+                    const char *file,
+                    size_t start,
+                    size_t finish)
 {
     Result *parent = NULL;
     size_t index, smallest_span = SIZE_MAX;
@@ -68,7 +82,10 @@ Result *find_parent_result(Results *results, const char *file, size_t start,
     return parent;
 }
 
-static size_t declaration_end(const Buffer *source, size_t start, size_t finish)
+static size_t
+declaration_end(const Buffer *source,
+                size_t start,
+                size_t finish)
 {
     size_t index, parentheses = 0, brackets = 0, braces = 0;
     char quote = '\0';
@@ -127,10 +144,18 @@ static size_t declaration_end(const Buffer *source, size_t start, size_t finish)
 }
 
 /* Records a declaration; nesting, line/column and the result tag are derived. */
-void add_result(Results *results, const char *path, const char *primary_path,
-                const Buffer *source, const char *kind, const char *name,
-                const Result *parent, size_t start, size_t finish,
-                int typedef_decl, int commented)
+void
+add_result(Results *results,
+           const char *path,
+           const char *primary_path,
+           const Buffer *source,
+           const char *kind,
+           const char *name,
+           const Result *parent,
+           size_t start,
+           size_t finish,
+           int typedef_decl,
+           int commented)
 {
     const char *result_name = name != NULL && name[0] != '\0' ? name : "<anonymous>";
     char *parent_path = copy_string_range("", 0), *tag;
@@ -145,7 +170,12 @@ void add_result(Results *results, const char *path, const char *primary_path,
         snprintf(parent_path, size, "%s%s%s", parent->parent,
                  parent->parent[0] != '\0' ? "." : "", parent->name);
     }
-    source_line_column(source, start, &result.line, &result.column);
+    {
+        struct dsconv_generated_return_source_line_column location =
+            source_line_column(source, start);
+        result.line = location.dsconv_value_0;
+        result.column = location.dsconv_value_1;
+    }
     size = strlen(path) + strlen(kind) + strlen(result_name) +
            strlen(parent_path) + (finish - start) + 128;
     tag = (char *)xrealloc(NULL, size);

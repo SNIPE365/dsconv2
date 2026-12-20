@@ -1,6 +1,9 @@
 #include "dsconv2_internal.h"
 
-static int tag_file_matches(const Result *result, const char *file, size_t length)
+static int
+tag_file_matches(const Result *result,
+                 const char *file,
+                 size_t length)
 {
     const char *candidate = result->file;
     const char *separator = NULL;
@@ -46,12 +49,16 @@ typedef struct {
     int from_end;
 } TagNumber;
 
-static int parse_tag_number(const char **cursor, const char *end,
-                            TagNumber *number)
+static (int,
+        const char *,
+        TagNumber)
+parse_tag_number(const char *start,
+                 const char *end)
 {
     size_t value = 0;
-    const char *position = *cursor;
+    const char *position = start;
     int from_end = 0;
+    TagNumber number = {0, 0};
 
     if (position < end && *position == '#') {
         ++position;
@@ -61,43 +68,45 @@ static int parse_tag_number(const char **cursor, const char *end,
         ++position;
     }
     if (position == end || !isdigit((unsigned char)*position)) {
-        return 0;
+        return 0, start, (TagNumber){0, 0};
     }
     while (position < end && isdigit((unsigned char)*position)) {
         size_t digit = (size_t)(*position - '0');
         if (value > (SIZE_MAX - digit) / 10) {
-            return 0;
+            return 0, start, (TagNumber){0, 0};
         }
         value = value * 10 + digit;
         ++position;
     }
     if (from_end && value == 0) {
-        return 0;
+        return 0, start, (TagNumber){0, 0};
     }
-    *cursor = position;
-    number->value = value;
-    number->from_end = from_end;
-    return 1;
+    number.value = value;
+    number.from_end = from_end;
+    return 1, position, number;
 }
 
-static int resolve_tag_number(TagNumber number, size_t file_count,
-                              size_t *resolved)
+static (int,
+        size_t)
+resolve_tag_number(TagNumber number,
+                   size_t file_count)
 {
     if (number.from_end) {
         if (number.value > file_count) {
-            return 0;
+            return 0, 0;
         }
-        *resolved = file_count - number.value + 1;
-    } else {
-        *resolved = number.value;
+        return 1, file_count - number.value + 1;
     }
-    return 1;
+    return 1, number.value;
 }
 
-static int tag_selector_atom_matches(const Result *result, const char *start,
-                                     const char *end, size_t file_count)
+static int
+tag_selector_atom_matches(const Result *result,
+                          const char *start,
+                          const char *end,
+                          size_t file_count)
 {
-    const char *cursor = start, *range;
+    const char *cursor, *range;
     size_t lower, upper;
     TagNumber lower_number, upper_number;
 
@@ -113,28 +122,57 @@ static int tag_selector_atom_matches(const Result *result, const char *start,
             ++range;
         }
         if (range + 1 < end) {
-            cursor = start;
-            if (!parse_tag_number(&cursor, range, &lower_number) ||
-                cursor != range) {
-                return 0;
+            {
+                struct dsconv_generated_return_parse_tag_number parsed_lower =
+                    parse_tag_number(start, range);
+                if (!parsed_lower.dsconv_value_0 ||
+                    parsed_lower.dsconv_value_1 != range) {
+                    return 0;
+                }
+                lower_number = parsed_lower.dsconv_value_2;
             }
-            cursor = range + 2;
-            if (!parse_tag_number(&cursor, end, &upper_number) || cursor != end ||
-                !resolve_tag_number(lower_number, file_count, &lower) ||
-                !resolve_tag_number(upper_number, file_count, &upper)) {
-                return 0;
+            {
+                struct dsconv_generated_return_parse_tag_number parsed_upper;
+                struct dsconv_generated_return_resolve_tag_number resolved_lower;
+                struct dsconv_generated_return_resolve_tag_number resolved_upper;
+
+                cursor = range + 2;
+                parsed_upper = parse_tag_number(cursor, end);
+                if (!parsed_upper.dsconv_value_0 ||
+                    parsed_upper.dsconv_value_1 != end) {
+                    return 0;
+                }
+                upper_number = parsed_upper.dsconv_value_2;
+                resolved_lower = resolve_tag_number(lower_number, file_count);
+                resolved_upper = resolve_tag_number(upper_number, file_count);
+                if (!resolved_lower.dsconv_value_0 ||
+                    !resolved_upper.dsconv_value_0) {
+                    return 0;
+                }
+                lower = resolved_lower.dsconv_value_1;
+                upper = resolved_upper.dsconv_value_1;
             }
             return lower <= result->tag_number && result->tag_number <= upper;
         }
     }
-    cursor = start;
-    return parse_tag_number(&cursor, end, &lower_number) && cursor == end &&
-           resolve_tag_number(lower_number, file_count, &lower) &&
-           lower == result->tag_number;
+    {
+        struct dsconv_generated_return_parse_tag_number parsed =
+            parse_tag_number(start, end);
+        struct dsconv_generated_return_resolve_tag_number resolved;
+
+        if (!parsed.dsconv_value_0 || parsed.dsconv_value_1 != end) {
+            return 0;
+        }
+        resolved = resolve_tag_number(parsed.dsconv_value_2, file_count);
+        return resolved.dsconv_value_0 &&
+               resolved.dsconv_value_1 == result->tag_number;
+    }
 }
 
-static int tag_selector_matches(const Result *result, const char *selector,
-                                size_t file_count)
+static int
+tag_selector_matches(const Result *result,
+                     const char *selector,
+                     size_t file_count)
 {
     const char *start = selector, *end = selector + strlen(selector), *cursor;
 
@@ -193,7 +231,9 @@ static int tag_selector_matches(const Result *result, const char *selector,
     return 0;
 }
 
-static size_t result_file_count(const Results *results, const Result *result)
+static size_t
+result_file_count(const Results *results,
+                  const Result *result)
 {
     size_t index, count = 0;
 
@@ -205,9 +245,11 @@ static size_t result_file_count(const Results *results, const Result *result)
     return count;
 }
 
-static int result_is_selected(const Result *result, size_t file_count,
-                              const Options *options,
-                              const StringList *reachable_types)
+static int
+result_is_selected(const Result *result,
+                   size_t file_count,
+                   const Options *options,
+                   const StringList *reachable_types)
 {
     size_t index;
 
@@ -237,8 +279,10 @@ static int result_is_selected(const Result *result, size_t file_count,
     return 1;
 }
 
-void print_results(const Results *results, const Options *options,
-                   const StringList *reachable_types)
+void
+print_results(const Results *results,
+              const Options *options,
+              const StringList *reachable_types)
 {
     size_t index, count = 0;
 

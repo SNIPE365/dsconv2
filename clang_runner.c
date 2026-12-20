@@ -1,6 +1,8 @@
 #include "dsconv2_internal.h"
 
-static char *append(char *command, const char *text)
+static char
+*append(char *command,
+        const char *text)
 {
     size_t length = strlen(command);
     command = (char *)xrealloc(command, length + strlen(text) + 1);
@@ -9,7 +11,10 @@ static char *append(char *command, const char *text)
 }
 
 /* Appends `prefix` and then `argument` quoted for CreateProcess. */
-static char *add_argument(char *command, const char *prefix, const char *argument)
+static char
+*add_argument(char *command,
+              const char *prefix,
+              const char *argument)
 {
     size_t length, slashes = 0;
 
@@ -38,19 +43,37 @@ static char *add_argument(char *command, const char *prefix, const char *argumen
     return command;
 }
 
-int run_clang(const char *input_path, const Options *options,
-              const Buffer *stdin_source, Buffer *ast, Buffer *diagnostics)
+(int,
+ Buffer,
+ Buffer) run_clang(const char *input_path,
+                  const Options *options,
+                  const Buffer *stdin_source)
 {
-    char clang_path[MAX_PATH], temp_path[2][MAX_PATH] = {{0}, {0}};
+    Buffer ast = {NULL, 0},
+                  diagnostics = {NULL, 0};
+
+    char clang_path[MAX_PATH],
+         temp_path[2][MAX_PATH] = {{0}, {0}};
+
     HANDLE output[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+
     HANDLE stdin_pipe[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+
     SECURITY_ATTRIBUTES security = {sizeof(security), NULL, TRUE};
+
     DWORD length = SearchPathA(NULL, "clang.exe", NULL, MAX_PATH, clang_path, NULL);
+
     STARTUPINFOA startup;
+
     PROCESS_INFORMATION process;
+
     char *command = NULL;
+
     size_t index;
-    int waited, success = 0, input_written = 1;
+
+    int waited,
+        success = 0,
+        input_written = 1;
 
     if (length == 0 || length >= MAX_PATH) {
         const char *program_files = getenv("ProgramW6432");
@@ -64,7 +87,7 @@ int run_clang(const char *input_path, const Options *options,
             GetFileAttributesA(clang_path) == INVALID_FILE_ATTRIBUTES) {
             fprintf(stderr, "Unable to find clang.exe on PATH or in the standard "
                             "LLVM install directory.\n");
-            return 0;
+            return 0, (Buffer){NULL, 0}, (Buffer){NULL, 0};
         }
     }
     for (index = 0; index < 2; ++index) {
@@ -153,12 +176,26 @@ int run_clang(const char *input_path, const Options *options,
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
 
-    if (!waited || !input_written || !read_file(temp_path[0], ast) ||
-        !read_file(temp_path[1], diagnostics)) {
+    if (!waited || !input_written) {
         goto cleanup;
     }
-    if (ast->length == 0 ||
-        strstr(ast->data, "\"kind\": \"TranslationUnitDecl\"") == NULL) {
+    {
+        struct dsconv_generated_return_read_file ast_result =
+            read_file(temp_path[0]);
+        struct dsconv_generated_return_read_file diagnostics_result;
+
+        if (!ast_result.dsconv_value_0) {
+            goto cleanup;
+        }
+        ast = ast_result.dsconv_value_1;
+        diagnostics_result = read_file(temp_path[1]);
+        if (!diagnostics_result.dsconv_value_0) {
+            goto cleanup;
+        }
+        diagnostics = diagnostics_result.dsconv_value_1;
+    }
+    if (ast.length == 0 ||
+        strstr(ast.data, "\"kind\": \"TranslationUnitDecl\"") == NULL) {
         fprintf(stderr, "[DSCONV] Clang did not emit a usable translation-unit AST.\n");
         goto cleanup;
     }
@@ -177,5 +214,5 @@ cleanup:
         }
     }
     free(command);
-    return success;
+    return success, ast, diagnostics;
 }
