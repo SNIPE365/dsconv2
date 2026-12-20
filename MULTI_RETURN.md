@@ -48,6 +48,13 @@ top-level commas in a `return` statement separate returned values and must
 match the declared count. Parenthesize comma expressions that are intended to
 be a single value, for example `return (next(), value), status;`.
 
+The generated C function returns this struct by value. The C compiler applies
+the target ABI: small structs may be returned in registers, while larger
+structs may use caller-provided return storage through a hidden pointer. The
+transformer does not heap-allocate the result or select a separate
+output-parameter ABI; this preserves the source API and leaves target-specific
+return lowering to the compiler.
+
 The function's ordinary C control flow remains unchanged. Each multi-value
 `return` is lowered to a C compound literal of the generated struct type.
 Function parameters are independent of the number of return fields. Use

@@ -307,7 +307,7 @@ print_usage(const char *program)
             "  -all-sources              Scan all structures in each source file\n"
             "  -file-list PATH           Read fully qualified .c/.h paths from a .txt file\n"
             "  -interactive [CODE ...]   Prompt for multiline C, or scan quoted CODE separately\n"
-            "  -stdin [CODE ...]         Read piped C, or scan quoted CODE separately (legacy alias)\n"
+            "  -i [CODE ...]             Read piped C, or scan quoted CODE separately (legacy alias)\n"
             "                            Use ^ inside -stdin CODE for newlines\n"
             "                            Multiple CODE arguments are labeled STDIN[1], STDIN[2], etc.\n"
             "                            Or pipe an echo block: (echo line1&echo line2)|dsconv2.exe -stdin\n"
@@ -338,7 +338,41 @@ print_usage(const char *program)
             "Recognized kinds: struct, union, enum, array, pointer-array.\n"
             "The scanner also tags complete uppercase STRUCT definitions.\n"
             "Standalone scalar pointers are ignored. Tags include absolute path,\n"
-            "location, kind, name, parent/member path, and the declaration.\n",
+            "location, kind, name, parent/member path, and the declaration.\n"
+            "PREFIXES: (prior to the programs name)\n"
+            "  <                  batch operator for user input redirection (e.g., dsconv < input.txt).\n"
+            "\n"
+            "SWITCHES:\n"
+            "  /s                Silent mode.\n"
+            "\n"
+            "FLAGS:\n"
+            "  -esm / -ism       External/Internal struct members.\n"
+            "  -em / -im         External/Internal all members.\n"
+            "  -eu / -iu         External/Internal union members.\n"
+            "  -sf               Type suffixes in output (f, LL, ULL, etc.).\n"
+            "  -sn [name]        Instance name (auto-detected if flag is omitted).\n"
+            "  -ol [lang]        Output language(s).\n"
+            "  -o [file]         Output file (default: stdout).\n"
+            "  -p [file]         Log metadata file.\n"
+            "  -a                Output as array.\n"
+            "  -s                Output as struct.\n"
+            "  -u                Output as union.\n"
+            "  -e                Output as enum.\n"
+            "  -etc              Explicit type casting.\n"
+            "  -itc              Implicit type casting.\n"
+            "  -fwd              Forward declarations in output.\n"
+            "  -nrd              Normal declarations in output.\n"
+            "  -g                Globally declared data structure(s).\n"
+            "  -l                Locally declared data structure(s).\n"
+            "  -l:FunctionName   Locally declared data structure(s) within a function.\n"
+            "  [ ]               Grouping operators for input and output files.\n"
+            "  .txt              Files containing lists of input files (one per line).\n"
+            "  -?                Show this help.\n"
+            "\n"
+            "OPERATORS:\n"
+            "  > [file]          Redirects STDOUT (standard output) into a file.\n"
+            "  >> [file]         Redirects and appends STDOUT (standard output) into a file.\n"
+            "  | [prog]          Takes STDOUT from the left program and feeds it into STDIN of the right program.\n",
             program);
 }
 
@@ -366,7 +400,7 @@ parse_options(int argc,
         {"-verbose", offsetof(Options, verbose), FLAG},
         {"-skip-missing", offsetof(Options, skip_missing), FLAG},
         {"-file-list", offsetof(Options, sources), FILE_LIST},
-        {"-stdin", offsetof(Options, stdin_mode), STDIN_INPUT},
+        {"-i", offsetof(Options, stdin_mode), STDIN_INPUT},
         {"-interactive", offsetof(Options, interactive_mode), INTERACTIVE_INPUT},
         {"-scan-comments", offsetof(Options, scan_comments), TOGGLE},
         {"-scan-conditionals", offsetof(Options, scan_conditionals), TOGGLE},
@@ -416,7 +450,7 @@ parse_options(int argc,
         if (table[entry].kind == STDIN_INPUT ||
             table[entry].kind == INTERACTIVE_INPUT) {
             if (options->stdin_mode) {
-                fputs("Only one of -stdin or -interactive may be specified.\n",
+                fputs("Only one of -i or -interactive may be specified.\n",
                       stderr);
                 return 0;
             }
@@ -511,7 +545,7 @@ parse_options(int argc,
     }
     if (options->stdin_mode && options->sources.count == 0 &&
         options->skip_sources.count > 0) {
-        fputs("-skip-source cannot be used with -stdin.\n", stderr);
+        fputs("-skip-source cannot be used with -i.\n", stderr);
         return 0;
     }
     if (options->stdin_mode && options->stdin_source.length == 0) {
@@ -523,7 +557,7 @@ parse_options(int argc,
             }
         }
         if (segment == options->stdin_segments.count) {
-            fputs("No source text was provided to -stdin.\n", stderr);
+            fputs("No source text was provided to -i.\n", stderr);
             return 0;
         }
     }
